@@ -1,0 +1,751 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Cool Nerdy Hustlers</title>
+    <style>
+        body {
+            margin: 0;
+            padding: 20px;
+            background: #000;
+            color: #fff;
+            font-family: 'Courier New', monospace;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            min-height: 100vh;
+        }
+        
+        canvas {
+            border: 2px solid #fff;
+            background: #000;
+            image-rendering: pixelated;
+            image-rendering: -moz-crisp-edges;
+            image-rendering: crisp-edges;
+            outline: none;
+        }
+        
+        canvas:focus {
+            border-color: #aaa;
+        }
+        
+        .game-info {
+            margin: 20px 0;
+            text-align: center;
+        }
+        
+        .controls {
+            margin: 10px 0;
+            font-size: 14px;
+        }
+        
+        .title {
+            font-size: 24px;
+            margin-bottom: 10px;
+            letter-spacing: 2px;
+        }
+        
+        .score {
+            font-size: 18px;
+            margin: 10px 0;
+        }
+        
+        .game-over {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            background: #000;
+            border: 2px solid #fff;
+            padding: 20px;
+            text-align: center;
+            display: none;
+        }
+    </style>
+</head>
+<body>
+    <div class="title">COOL NERDY HUSTLERS</div>
+    <div class="game-info">
+        <div class="score">SCORE: <span id="score">0</span></div>
+        <div class="score">IDEAS: <span id="ideas">0</span>/10</div>
+        <div class="score">LIVES: <span id="lives">3</span></div>
+    </div>
+    
+    <canvas id="gameCanvas" width="800" height="600" tabindex="0"></canvas>
+    <p style="font-size: 12px; margin-top: 10px;">Click on the game area to start (enables sound & controls)</p>
+    
+    <div class="controls">
+        <div>CONTROLS: Arrow Keys / WASD to Move</div>
+        <div>JUMP: Single tap = Small jump | Double tap = BIG jump</div>
+        <div>Collect IDEAS (💡) | Avoid GHOSTS (👻) | Press R to restart</div>
+    </div>
+    
+    <div class="game-over" id="gameOver">
+        <div style="font-size: 20px; margin-bottom: 10px;">GAME OVER</div>
+        <div>Final Score: <span id="finalScore">0</span></div>
+        <div style="margin-top: 10px;">Press R to restart</div>
+    </div>
+
+    <script>
+        // Game constants
+        const CANVAS_WIDTH = 800;
+        const CANVAS_HEIGHT = 600;
+        const PIXEL_SIZE = 4;
+        const GRID_WIDTH = CANVAS_WIDTH / PIXEL_SIZE;
+        const GRID_HEIGHT = CANVAS_HEIGHT / PIXEL_SIZE;
+
+        // Get canvas and context
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        
+        // Disable anti-aliasing for pixelated look
+        ctx.imageSmoothingEnabled = false;
+        
+        // Focus canvas for input
+        canvas.focus();
+        canvas.addEventListener('click', () => {
+            canvas.focus();
+        });
+        
+        // Sound system setup
+        let audioContext;
+        let soundEnabled = false;
+        
+        // Initialize audio context (requires user interaction)
+        function initAudio() {
+            if (!audioContext) {
+                audioContext = new (window.AudioContext || window.webkitAudioContext)();
+                soundEnabled = true;
+            }
+        }
+        
+        // Initialize audio on first click
+        canvas.addEventListener('click', initAudio, { once: true });
+        
+        // 8-bit style sound generator
+        function playSound(frequency, duration, type = 'square', volume = 0.3) {
+            if (!soundEnabled || !audioContext) return;
+            
+            const oscillator = audioContext.createOscillator();
+            const gainNode = audioContext.createGain();
+            
+            oscillator.connect(gainNode);
+            gainNode.connect(audioContext.destination);
+            
+            oscillator.frequency.setValueAtTime(frequency, audioContext.currentTime);
+            oscillator.type = type;
+            
+            gainNode.gain.setValueAtTime(volume, audioContext.currentTime);
+            gainNode.gain.exponentialRampToValueAtTime(0.01, audioContext.currentTime + duration);
+            
+            oscillator.start(audioContext.currentTime);
+            oscillator.stop(audioContext.currentTime + duration);
+        }
+        
+        // Specific sound effects
+        const sounds = {
+            smallJump: () => playSound(220, 0.1, 'square', 0.2),
+            bigJump: () => playSound(330, 0.15, 'square', 0.3),
+            collectIdea: () => {
+                // Ascending tone for idea collection
+                playSound(523, 0.1, 'sine', 0.4);
+                setTimeout(() => playSound(659, 0.1, 'sine', 0.3), 50);
+                setTimeout(() => playSound(784, 0.1, 'sine', 0.2), 100);
+            },
+            ghostHit: () => {
+                // Descending harsh tone for ghost collision
+                playSound(150, 0.2, 'sawtooth', 0.5);
+                setTimeout(() => playSound(100, 0.2, 'sawtooth', 0.3), 100);
+            },
+            gameOver: () => {
+                // Classic game over sound
+                playSound(220, 0.3, 'triangle', 0.4);
+                setTimeout(() => playSound(196, 0.3, 'triangle', 0.3), 150);
+                setTimeout(() => playSound(174, 0.5, 'triangle', 0.2), 300);
+            },
+            levelComplete: () => {
+                // Victory fanfare
+                const melody = [523, 659, 784, 1047];
+                melody.forEach((freq, i) => {
+                    setTimeout(() => playSound(freq, 0.2, 'sine', 0.3), i * 100);
+                });
+            }
+        };
+        
+        // Game state
+        let gameState = 'playing'; // 'playing', 'gameOver'
+        let score = 0;
+        let lives = 3;
+        let ideasCollected = 0;
+        let totalIdeas = 10;
+        
+        // Input handling
+        const keys = {};
+        const keyPressed = {}; // Track new key presses this frame
+        
+        // Add listeners to both window and canvas for better compatibility
+        function handleKeyDown(e) {
+            // Only register as new press if key wasn't already down
+            if (!keys[e.code]) {
+                keyPressed[e.code] = true;
+                keyPressed[e.key] = true;
+            }
+            
+            keys[e.code] = true;
+            keys[e.key] = true;
+            
+            // Prevent default for game controls
+            if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', 'KeyW', 'KeyA', 'KeyS', 'KeyD'].includes(e.code)) {
+                e.preventDefault();
+            }
+            
+            if (e.key === 'r' || e.key === 'R') {
+                if (gameState === 'gameOver') {
+                    restartGame();
+                }
+            }
+        }
+        
+        function handleKeyUp(e) {
+            keys[e.code] = false;
+            keys[e.key] = false;
+            
+            if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', 'KeyW', 'KeyA', 'KeyS', 'KeyD'].includes(e.code)) {
+                e.preventDefault();
+            }
+        }
+        
+        window.addEventListener('keydown', handleKeyDown);
+        window.addEventListener('keyup', handleKeyUp);
+        canvas.addEventListener('keydown', handleKeyDown);
+        canvas.addEventListener('keyup', handleKeyUp);
+
+        // Sprite system for pixelated graphics
+        class Sprite {
+            constructor(pattern, width, height, color = '#fff') {
+                this.pattern = pattern;
+                this.width = width;
+                this.height = height;
+                this.color = color;
+            }
+            
+            draw(x, y, scale = 1) {
+                ctx.fillStyle = this.color;
+                for (let row = 0; row < this.height; row++) {
+                    for (let col = 0; col < this.width; col++) {
+                        if (this.pattern[row][col] === 1) {
+                            ctx.fillRect(
+                                x + col * scale, 
+                                y + row * scale, 
+                                scale, 
+                                scale
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        // Sprite patterns (1 = filled pixel, 0 = empty)
+        const playerSprite = new Sprite([
+            [0,0,1,1,1,0,0],
+            [0,1,1,1,1,1,0],
+            [1,0,1,1,1,0,1], // spikes
+            [0,1,1,1,1,1,0],
+            [0,1,0,1,0,1,0], // eyes
+            [0,1,1,0,1,1,0], // mouth
+            [0,0,1,1,1,0,0],
+            [0,0,1,1,1,0,0],
+            [0,1,1,1,1,1,0], // body
+            [0,1,0,1,0,1,0], // arms
+            [0,1,0,0,0,1,0],
+            [1,1,0,0,0,1,1], // legs
+        ], 7, 12, '#fff');
+
+        const ghostSprite = new Sprite([
+            [0,0,1,1,1,0,0],
+            [0,1,1,1,1,1,0],
+            [1,1,0,1,0,1,1],
+            [1,1,1,1,1,1,1],
+            [1,1,1,1,1,1,1],
+            [1,1,1,1,1,1,1],
+            [1,1,1,1,1,1,1],
+            [1,0,1,1,1,0,1], // wavy bottom
+        ], 7, 8, '#fff');
+
+        const ideaSprite = new Sprite([
+            [0,0,1,1,1,0,0],
+            [0,1,0,0,0,1,0],
+            [1,0,1,1,1,0,1],
+            [1,0,1,1,1,0,1],
+            [1,0,1,1,1,0,1],
+            [0,1,0,0,0,1,0],
+            [0,0,1,1,1,0,0],
+            [0,0,0,1,0,0,0], // filament
+            [0,0,1,1,1,0,0], // base
+        ], 7, 9, '#fff');
+
+        // Player class
+        class Player {
+            constructor(x, y) {
+                this.x = x;
+                this.y = y;
+                this.vx = 0;
+                this.vy = 0;
+                this.width = 7 * PIXEL_SIZE;
+                this.height = 12 * PIXEL_SIZE;
+                this.onGround = false;
+                this.speed = 3;
+                this.jumpPower = 8; // Smaller base jump
+                this.bigJumpPower = 16; // Bigger jump for double-tap
+                this.coyoteTime = 0;
+                this.maxCoyoteTime = 8; // frames
+                this.lastJumpTime = 0;
+                this.doubleTapWindow = 300; // milliseconds
+            }
+            
+            update() {
+                // Reset onGround at start of each update
+                this.onGround = false;
+                
+                // Horizontal movement (with air control)
+                const airControl = this.onGround ? 1.0 : 0.7; // Reduced control in air
+                
+                if (keys['ArrowLeft'] || keys['KeyA'] || keys['a']) {
+                    this.vx = -this.speed * airControl;
+                } else if (keys['ArrowRight'] || keys['KeyD'] || keys['d']) {
+                    this.vx = this.speed * airControl;
+                } else {
+                    this.vx *= this.onGround ? 0.8 : 0.95; // Less friction in air
+                }
+                
+                // Apply gravity (reduced for better jumping)
+                this.vy += 0.4;
+                
+                // Apply velocity
+                this.x += this.vx;
+                this.y += this.vy;
+                
+                // Boundary checking
+                if (this.x < 0) this.x = 0;
+                if (this.x > CANVAS_WIDTH - this.width) this.x = CANVAS_WIDTH - this.width;
+                
+                // Ground collision (simple)
+                if (this.y > CANVAS_HEIGHT - this.height - 20) {
+                    this.y = CANVAS_HEIGHT - this.height - 20;
+                    this.vy = 0;
+                    this.onGround = true;
+                }
+                
+                // Platform collision
+                this.checkPlatformCollision();
+                
+                // Update coyote time
+                if (this.onGround) {
+                    this.coyoteTime = this.maxCoyoteTime;
+                } else if (this.coyoteTime > 0) {
+                    this.coyoteTime--;
+                }
+                
+                // Jumping (check after ground detection) - with double-tap detection
+                const canJump = this.onGround || this.coyoteTime > 0;
+                const jumpJustPressed = keyPressed[' '] || keyPressed['Space'] || keyPressed['ArrowUp'] || keyPressed['KeyW'] || keyPressed['w'];
+                
+                if (jumpJustPressed && canJump) {
+                    const currentTime = Date.now();
+                    const timeSinceLastJump = currentTime - this.lastJumpTime;
+                    
+                    // Check if this is a double-tap (within 400ms but not too fast)
+                    const isDoubleTap = timeSinceLastJump < 400 && timeSinceLastJump > 100;
+                    
+                    if (isDoubleTap) {
+                        // Big jump for double-tap
+                        this.vy = -this.bigJumpPower;
+                        sounds.bigJump();
+                    } else {
+                        // Small jump for single tap
+                        this.vy = -this.jumpPower;
+                        sounds.smallJump();
+                    }
+                    
+                    this.onGround = false;
+                    this.coyoteTime = 0;
+                    this.lastJumpTime = currentTime;
+                }
+            }
+            
+            checkPlatformCollision() {
+                // Simple platform system
+                const platforms = game.platforms;
+                
+                for (let platform of platforms) {
+                    // Check if player is landing on top of platform
+                    if (this.x < platform.x + platform.width &&
+                        this.x + this.width > platform.x &&
+                        this.y + this.height > platform.y &&
+                        this.y + this.height < platform.y + platform.height + 15 &&
+                        this.vy >= 0) {
+                        this.y = platform.y - this.height;
+                        this.vy = 0;
+                        this.onGround = true;
+                        return; // Exit early once we find a platform
+                    }
+                }
+            }
+            
+            draw() {
+                playerSprite.draw(this.x, this.y, PIXEL_SIZE);
+            }
+            
+            getBounds() {
+                return {
+                    x: this.x,
+                    y: this.y,
+                    width: this.width,
+                    height: this.height
+                };
+            }
+        }
+
+        // Ghost class (enemies)
+        class Ghost {
+            constructor(x, y) {
+                this.x = x;
+                this.y = y;
+                this.vx = (Math.random() - 0.5) * 2;
+                this.vy = 0;
+                this.width = 7 * PIXEL_SIZE;
+                this.height = 8 * PIXEL_SIZE;
+                this.speed = 1 + Math.random();
+                this.direction = Math.random() < 0.5 ? -1 : 1;
+                this.changeDirectionTimer = 0;
+            }
+            
+            update() {
+                this.changeDirectionTimer++;
+                
+                // Occasionally change direction
+                if (this.changeDirectionTimer > 120 + Math.random() * 120) {
+                    this.direction *= -1;
+                    this.changeDirectionTimer = 0;
+                }
+                
+                // Move towards player (simple AI)
+                const dx = game.player.x - this.x;
+                const dy = game.player.y - this.y;
+                const distance = Math.sqrt(dx * dx + dy * dy);
+                
+                if (distance < 200) {
+                    // Chase player
+                    this.vx = (dx / distance) * this.speed * 0.5;
+                    this.vy = (dy / distance) * this.speed * 0.3;
+                } else {
+                    // Wander
+                    this.vx = this.direction * this.speed;
+                }
+                
+                this.x += this.vx;
+                this.y += this.vy;
+                
+                // Boundary checking
+                if (this.x < 0 || this.x > CANVAS_WIDTH - this.width) {
+                    this.direction *= -1;
+                    this.x = Math.max(0, Math.min(this.x, CANVAS_WIDTH - this.width));
+                }
+                
+                if (this.y < 0) this.y = 0;
+                if (this.y > CANVAS_HEIGHT - this.height) this.y = CANVAS_HEIGHT - this.height;
+            }
+            
+            draw() {
+                ghostSprite.draw(this.x, this.y, PIXEL_SIZE);
+            }
+            
+            getBounds() {
+                return {
+                    x: this.x,
+                    y: this.y,
+                    width: this.width,
+                    height: this.height
+                };
+            }
+        }
+
+        // Idea class (collectibles)
+        class Idea {
+            constructor(x, y) {
+                this.x = x;
+                this.y = y;
+                this.width = 7 * PIXEL_SIZE;
+                this.height = 9 * PIXEL_SIZE;
+                this.collected = false;
+                this.pulseTimer = 0;
+            }
+            
+            update() {
+                this.pulseTimer += 0.1;
+                
+                // Check collision with player
+                if (!this.collected && this.checkCollision(game.player)) {
+                    this.collected = true;
+                    ideasCollected++;
+                    score += 100;
+                    sounds.collectIdea(); // Play collection sound
+                    updateUI();
+                    
+                    if (ideasCollected >= totalIdeas) {
+                        // Win condition - spawn more ideas
+                        game.spawnIdeas();
+                        totalIdeas += 5;
+                        score += 500; // Bonus for clearing level
+                        sounds.levelComplete(); // Play level complete sound
+                    }
+                }
+            }
+            
+            checkCollision(other) {
+                const bounds1 = this.getBounds();
+                const bounds2 = other.getBounds();
+                
+                return bounds1.x < bounds2.x + bounds2.width &&
+                       bounds1.x + bounds1.width > bounds2.x &&
+                       bounds1.y < bounds2.y + bounds2.height &&
+                       bounds1.y + bounds1.height > bounds2.y;
+            }
+            
+            draw() {
+                if (!this.collected) {
+                    // Pulsing effect
+                    const alpha = 0.7 + Math.sin(this.pulseTimer) * 0.3;
+                    ctx.globalAlpha = alpha;
+                    ideaSprite.draw(this.x, this.y, PIXEL_SIZE);
+                    ctx.globalAlpha = 1;
+                }
+            }
+            
+            getBounds() {
+                return {
+                    x: this.x,
+                    y: this.y,
+                    width: this.width,
+                    height: this.height
+                };
+            }
+        }
+
+        // Platform class
+        class Platform {
+            constructor(x, y, width, height) {
+                this.x = x;
+                this.y = y;
+                this.width = width;
+                this.height = height;
+            }
+            
+            draw() {
+                ctx.fillStyle = '#fff';
+                // Draw pixelated platform
+                for (let x = 0; x < this.width; x += PIXEL_SIZE) {
+                    for (let y = 0; y < this.height; y += PIXEL_SIZE) {
+                        if ((x + y) % (PIXEL_SIZE * 2) === 0) {
+                            ctx.fillRect(this.x + x, this.y + y, PIXEL_SIZE, PIXEL_SIZE);
+                        }
+                    }
+                }
+            }
+        }
+
+        // Main game class
+        class Game {
+            constructor() {
+                this.player = new Player(100, 400);
+                this.ghosts = [];
+                this.ideas = [];
+                this.platforms = [];
+                this.init();
+            }
+            
+            init() {
+                // Create platforms (castle-like structure) - adjusted for better jumping
+                this.platforms = [
+                    new Platform(0, CANVAS_HEIGHT - 20, CANVAS_WIDTH, 20), // ground
+                    new Platform(120, 480, 160, 20),  // first step (easier to reach)
+                    new Platform(350, 420, 180, 20),  // second step
+                    new Platform(600, 360, 150, 20),  // third step
+                    new Platform(80, 340, 160, 20),   // left side platform
+                    new Platform(400, 280, 200, 20),  // middle high platform
+                    new Platform(150, 200, 180, 20),  // upper left
+                    new Platform(500, 140, 150, 20),  // highest platform
+                    new Platform(50, 520, 100, 20),   // small starting platform
+                ];
+                
+                // Spawn ghosts
+                this.spawnGhosts();
+                
+                // Spawn ideas
+                this.spawnIdeas();
+            }
+            
+            spawnGhosts() {
+                this.ghosts = [];
+                const ghostCount = 3 + Math.floor(ideasCollected / 5);
+                
+                for (let i = 0; i < ghostCount; i++) {
+                    const x = Math.random() * (CANVAS_WIDTH - 50);
+                    const y = Math.random() * (CANVAS_HEIGHT - 200) + 50;
+                    this.ghosts.push(new Ghost(x, y));
+                }
+            }
+            
+            spawnIdeas() {
+                // Remove collected ideas and add new ones
+                const newIdeasCount = totalIdeas - this.ideas.filter(idea => !idea.collected).length;
+                
+                for (let i = 0; i < newIdeasCount; i++) {
+                    let x, y;
+                    let attempts = 0;
+                    
+                    // Try to place ideas on platforms
+                    do {
+                        const platform = this.platforms[Math.floor(Math.random() * this.platforms.length)];
+                        x = platform.x + Math.random() * (platform.width - 30);
+                        y = platform.y - 30;
+                        attempts++;
+                    } while (attempts < 10);
+                    
+                    this.ideas.push(new Idea(x, y));
+                }
+            }
+            
+            update() {
+                if (gameState !== 'playing') return;
+                
+                this.player.update();
+                
+                // Update ghosts
+                for (let ghost of this.ghosts) {
+                    ghost.update();
+                    
+                    // Check collision with player
+                    if (this.checkCollision(this.player, ghost)) {
+                        lives--;
+                        sounds.ghostHit(); // Play ghost collision sound
+                        updateUI();
+                        
+                        if (lives <= 0) {
+                            gameOver();
+                        } else {
+                            // Respawn player at a safe location
+                            this.player.x = 100;
+                            this.player.y = 400;
+                            this.player.vx = 0;
+                            this.player.vy = 0;
+                        }
+                    }
+                }
+                
+                // Update ideas
+                for (let idea of this.ideas) {
+                    idea.update();
+                }
+            }
+            
+            checkCollision(obj1, obj2) {
+                const bounds1 = obj1.getBounds();
+                const bounds2 = obj2.getBounds();
+                
+                return bounds1.x < bounds2.x + bounds2.width &&
+                       bounds1.x + bounds1.width > bounds2.x &&
+                       bounds1.y < bounds2.y + bounds2.height &&
+                       bounds1.y + bounds1.height > bounds2.y;
+            }
+            
+            draw() {
+                // Clear canvas
+                ctx.fillStyle = '#000';
+                ctx.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+                
+                // Draw platforms
+                for (let platform of this.platforms) {
+                    platform.draw();
+                }
+                
+                // Draw ideas
+                for (let idea of this.ideas) {
+                    idea.draw();
+                }
+                
+                // Draw ghosts
+                for (let ghost of this.ghosts) {
+                    ghost.draw();
+                }
+                
+                // Draw player
+                this.player.draw();
+                
+                // Draw castle decorations
+                this.drawCastleDecorations();
+            }
+            
+            drawCastleDecorations() {
+                ctx.fillStyle = '#fff';
+                
+                // Simple castle towers
+                for (let i = 0; i < 3; i++) {
+                    const x = 200 + i * 200;
+                    for (let y = 0; y < 30; y += PIXEL_SIZE) {
+                        if ((x + y) % (PIXEL_SIZE * 2) === 0) {
+                            ctx.fillRect(x, y, PIXEL_SIZE, PIXEL_SIZE);
+                            ctx.fillRect(x + 20, y, PIXEL_SIZE, PIXEL_SIZE);
+                        }
+                    }
+                }
+            }
+        }
+
+        // UI functions
+        function updateUI() {
+            document.getElementById('score').textContent = score;
+            document.getElementById('ideas').textContent = ideasCollected;
+            document.getElementById('lives').textContent = lives;
+        }
+
+        function gameOver() {
+            gameState = 'gameOver';
+            sounds.gameOver(); // Play game over sound
+            document.getElementById('finalScore').textContent = score;
+            document.getElementById('gameOver').style.display = 'block';
+        }
+
+        function restartGame() {
+            gameState = 'playing';
+            score = 0;
+            lives = 3;
+            ideasCollected = 0;
+            totalIdeas = 10;
+            game = new Game();
+            document.getElementById('gameOver').style.display = 'none';
+            updateUI();
+        }
+
+        // Initialize game
+        let game = new Game();
+        updateUI();
+
+        // Game loop
+        function gameLoop() {
+            game.update();
+            game.draw();
+            
+            // Clear key presses for next frame
+            Object.keys(keyPressed).forEach(key => keyPressed[key] = false);
+            
+            requestAnimationFrame(gameLoop);
+        }
+
+        // Start the game
+        gameLoop();
+    </script>
+</body>
+</html>
